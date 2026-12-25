@@ -22,9 +22,18 @@ Stream<Uint8List> handleResponseStream(
 }) {
   final source = response.stream;
   late StreamSubscription<List<int>> responseSubscription;
+  // Declared before the sink so its pause/resume callbacks can reach them.
+  late void Function() pauseWatchReceiveTimeout;
+  late void Function() resumeWatchReceiveTimeout;
   final responseSink = StreamController<Uint8List>(
-    onPause: () => responseSubscription.pause(),
-    onResume: () => responseSubscription.resume(),
+    onPause: () {
+      responseSubscription.pause();
+      pauseWatchReceiveTimeout();
+    },
+    onResume: () {
+      responseSubscription.resume();
+      resumeWatchReceiveTimeout();
+    },
   );
 
   late int totalLength;
@@ -37,7 +46,10 @@ Stream<Uint8List> handleResponseStream(
   final receiveStopwatch = Stopwatch();
   Timer? receiveTimer;
 
+  bool watchPausedByConsumer = false;
+
   void stopWatchReceiveTimeout() {
+    watchPausedByConsumer = false;
     onReceiveTimeoutWatchCancelled?.call();
     receiveTimer?.cancel();
     receiveTimer = null;
@@ -69,6 +81,27 @@ Stream<Uint8List> handleResponseStream(
       );
     });
   }
+
+  // While the consumer has paused the stream, the source is paused too, so
+  // no bytes can arrive. The receive timeout measures how long the server
+  // takes to send data, not how long the consumer holds the stream, so stop
+  // the watch during a pause and start a fresh one on resume.
+  pauseWatchReceiveTimeout = () {
+    if (receiveTimer == null) {
+      return;
+    }
+    watchPausedByConsumer = true;
+    receiveTimer?.cancel();
+    receiveTimer = null;
+    receiveStopwatch.stop();
+  };
+  resumeWatchReceiveTimeout = () {
+    if (!watchPausedByConsumer) {
+      return;
+    }
+    watchPausedByConsumer = false;
+    watchReceiveTimeout();
+  };
 
   // Also start watching before the first chunk to cover the gap between
   // headers and body (see onData below for per-chunk reset).

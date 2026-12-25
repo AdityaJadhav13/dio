@@ -17,6 +17,11 @@ See the [Migration Guide][] for the complete breaking changes list.**
   `HttpClient.maxConnectionsPerHost` set, the leaked connections could occupy
   every slot of a host, making all later requests to it fail with
   `connectionTimeout` until the client was recreated.
+- Fix `receiveTimeout` firing while the consumer has paused the response
+  stream. Since 5.11.1 a pause also pauses the source, so a pause longer than
+  `receiveTimeout` (for example a slow `await for` body) failed a healthy
+  response. The receive timeout watch now stops during a pause and restarts
+  on resume.
 - Run certificate pinning and TLS exception tests against local HTTPS servers
   instead of relying on badssl.com availability.
 - Fix `ListFormat.tsv` joining values with a literal `\t` (a backslash and a `t`)

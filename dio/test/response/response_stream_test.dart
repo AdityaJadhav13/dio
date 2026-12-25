@@ -390,5 +390,80 @@ void main() {
       await downstream.cancel();
       await source.close();
     });
+
+    test('does not emit receiveTimeout while the consumer pauses the stream',
+        () async {
+      // Regression test for https://github.com/cfug/dio/issues/2654.
+      // The source is paused while the consumer is, so it cannot send data.
+      // A pause longer than the receive timeout must not fail the response.
+      final stream = handleResponseStream(
+        RequestOptions(
+          receiveTimeout: const Duration(milliseconds: 100),
+        ),
+        ResponseBody(source.stream, 200),
+      );
+
+      final received = <int>[];
+      Object? error;
+      var done = false;
+      late StreamSubscription<List<int>> downstream;
+      downstream = stream.listen(
+        (data) {
+          received.addAll(data);
+          if (received.length == 1) {
+            // Hold the stream for three times the receive timeout.
+            downstream.pause(
+              Future.delayed(const Duration(milliseconds: 300)),
+            );
+          }
+        },
+        onError: (Object e) => error = e,
+        onDone: () => done = true,
+      );
+
+      source.add(Uint8List.fromList([0]));
+      await Future.delayed(const Duration(milliseconds: 350));
+      expect(error, isNull);
+
+      source.add(Uint8List.fromList([1]));
+      await source.close();
+      await Future.delayed(const Duration(milliseconds: 50));
+
+      expect(error, isNull);
+      expect(received, [0, 1]);
+      expect(done, isTrue);
+    });
+
+    test('emits receiveTimeout when no data arrives after a resume', () async {
+      final stream = handleResponseStream(
+        RequestOptions(
+          receiveTimeout: const Duration(milliseconds: 100),
+        ),
+        ResponseBody(source.stream, 200),
+      );
+
+      final events = <Object>[];
+      late StreamSubscription<List<int>> downstream;
+      downstream = stream.listen(
+        (data) {
+          events.add(data);
+          downstream.pause(
+            Future.delayed(const Duration(milliseconds: 200)),
+          );
+        },
+        onError: (Object e) => events.add(e),
+      );
+
+      source.add(Uint8List.fromList([0]));
+      // 200 ms paused, then the server stays silent for more than 100 ms.
+      await Future.delayed(const Duration(milliseconds: 450));
+
+      expect(events, hasLength(2));
+      expect(
+        events.last,
+        matchesDioException(DioExceptionType.receiveTimeout),
+      );
+      expect(source.hasListener, isFalse);
+    });
   });
 }
